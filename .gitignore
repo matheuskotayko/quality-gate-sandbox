@@ -1,0 +1,8 @@
+node_modules/
+coverage/
+reports/
+.jscpd/
+metrics.json
+quality-gate-summary.md
+code-security-summary.md
+secret-scan.md

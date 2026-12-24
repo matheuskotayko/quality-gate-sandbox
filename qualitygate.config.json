@@ -1,0 +1,21 @@
+{
+  "root": ".",
+  "maxFileLines": 300,
+  "metrics": ["coverage", "duplication", "lint", "largeFiles", "complexity", "dependencies", "suppressions", "skippedTests", "security"],
+  "includeExt": [".js"],
+  "exclude": ["node_modules", ".git", "coverage", "reports", ".jscpd"],
+  "duplicationFormats": ["javascript"],
+  "duplicationIgnore": ["**/node_modules/**", "**/*.mjs", "**/coverage/**"],
+  "securityBlockLevel": "high",
+  "securityIgnore": [],
+  "codeIgnore": [],
+  "rulerApprovers": ["matheuskotayko"],
+  "protectedPaths": ["eslint.config.js", "jest.config.js"],
+  "baselineBot": "",
+  "reports": {
+    "coverage": "coverage/coverage-summary.json",
+    "lint": "reports/eslint.json",
+    "audit": "reports/npm-audit.json"
+  },
+  "summaryFile": "quality-gate-summary.md"
+}

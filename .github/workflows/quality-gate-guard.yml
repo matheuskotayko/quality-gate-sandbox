@@ -1,0 +1,21 @@
+name: quality-gate-guard
+on:
+  # pull_request_target runs this file from the default branch, so the PR can't edit the check that
+  # judges it. It is only safe because the job never checks out or runs the PR's code: keep it so.
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1  (default branch)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: node quality-gate.mjs guard

@@ -1,0 +1,208 @@
+name: quality-gate
+on:
+  # No `paths:` filter — a required check whose workflow never triggers leaves the PR waiting
+  # forever. Skip work inside the job instead (`changes`): a skipped job counts as success.
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write   # PR comment, and reading the approvals
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # PR touching only docs skips the gate. In a monorepo, emit one output per area (backend,
+  # frontend…) and gate each job on its own — touching the gate itself (script/config/baseline/
+  # workflow) must trigger all of them.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(git diff --name-only HEAD^ HEAD | grep -vE '\.md$' || true)
+          [ -n "$files" ] && echo "code=true" >> "$GITHUB_OUTPUT" || echo "code=false" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # Pin actions by commit SHA — a tag can be moved, a SHA can't. Keep the version comment so
+      # Dependabot (package-ecosystem: github-actions) bumps both together.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }   # on a PR, HEAD^1 is the target branch
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22, cache: npm }
+
+      - run: npm ci
+      - run: npm exec --no -- jest --coverage --coverageReporters=json-summary
+        env: { NODE_OPTIONS: --experimental-vm-modules }   # this project uses ES modules
+      - run: npm exec --no -- eslint . -f json -o reports/eslint.json || true
+      - run: npm audit --json > reports/npm-audit.json || true
+
+      # A PR is judged by the target branch's script, config and baseline. Only when a person has
+      # approved a change to them (§3a) does the PR's own copy count.
+      - id: guard
+        if: github.event_name == 'pull_request'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git show HEAD^1:quality-gate.mjs > "$RUNNER_TEMP/gate.mjs" ||
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"   # this PR is the one adopting the gate
+          # Only reports `approved` here; the block itself is the guard workflow's job.
+          node "$RUNNER_TEMP/gate.mjs" guard --base=HEAD^1 || true
+      - id: ruler
+        env:
+          EVENT: ${{ github.event_name }}
+          APPROVED: ${{ steps.guard.outputs.approved }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+          elif [ "$APPROVED" = true ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+            echo "args=--base=HEAD^1 --ruler-approved" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--base=HEAD^1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: node "$RUNNER_TEMP/gate.mjs" collect ${{ steps.ruler.outputs.args }}
+      # hand the measured metrics to advance-baseline instead of rebuilding there
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: metrics, path: metrics.json, retention-days: 1 }
+      - run: node "$RUNNER_TEMP/gate.mjs" check ${{ steps.ruler.outputs.args }}   # exit 1 blocks the PR
+
+      - if: always()
+        run: cat quality-gate-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always() && github.event_name == 'pull_request'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file quality-gate-summary.md
+
+  # Security of the code itself (§2, "Your own code"). A job of its own, with no install or build:
+  # nothing from the PR runs here, so the PR can't forge the report.
+  code-security:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - name: Install Semgrep and its rules, both pinned
+        env:
+          SEMGREP_VERSION: 1.190.0
+          RULES_COMMIT: bcee624f7732fd29d7fea9a3256a4aa9d3a9bbe3
+        run: |
+          pipx install "semgrep==$SEMGREP_VERSION"
+          git init -q "$RUNNER_TEMP/rules"
+          git -C "$RUNNER_TEMP/rules" fetch -q --depth 1 https://github.com/semgrep/semgrep-rules "$RULES_COMMIT"
+          git -C "$RUNNER_TEMP/rules" checkout -q FETCH_HEAD
+      # Same two steps as in `gate`: which script and config judge this PR.
+      - id: guard
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git show HEAD^1:quality-gate.mjs > "$RUNNER_TEMP/gate.mjs" ||
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+          node "$RUNNER_TEMP/gate.mjs" guard --base=HEAD^1 || true
+      - id: ruler
+        env:
+          APPROVED: ${{ steps.guard.outputs.approved }}
+        run: |
+          if [ "$APPROVED" = true ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+            echo "args=--base=HEAD^1 --ruler-approved" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--base=HEAD^1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scan everything, then only what this PR adds
+        run: |
+          # only the languages you use, and only their security rules
+          configs=$(find "$RUNNER_TEMP"/rules/javascript -type d -name security -printf '--config=%p ')
+          scan() { # shellcheck disable=SC2086
+            semgrep scan --metrics=off --disable-version-check --disable-nosem --max-target-bytes=0 \
+              --timeout=30 --json $configs "$@" .
+          }
+          scan --output="$RUNNER_TEMP/all.json"
+          scan --output="$RUNNER_TEMP/new.json" --baseline-commit="$(git rev-parse HEAD^1)"
+      - run: node "$RUNNER_TEMP/gate.mjs" code ${{ steps.ruler.outputs.args }} --all="$RUNNER_TEMP/all.json" --new="$RUNNER_TEMP/new.json"
+      - if: always()
+        run: cat code-security-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+  # Doesn't depend on `changes`: a secret in a .md leaks just the same.
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - env: { EVENT: "${{ github.event_name }}" }
+        run: |
+          # on a PR, the target branch's copy: the PR can't loosen the patterns that judge it
+          cp secret-scan.mjs "$RUNNER_TEMP/secret-scan.mjs"
+          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:secret-scan.mjs; then
+            git show HEAD^1:secret-scan.mjs > "$RUNNER_TEMP/secret-scan.mjs"
+          fi
+          node "$RUNNER_TEMP/secret-scan.mjs" scan --root=. --out="$RUNNER_TEMP/secret-scan.md"
+      - if: always()
+        run: cat "$RUNNER_TEMP/secret-scan.md" >> "$GITHUB_STEP_SUMMARY"
+
+  # Protected main rejects a direct push, so the baseline advances through its own PR. It is opened
+  # with a GitHub App token because a PR opened with GITHUB_TOKEN triggers no workflow: this way the
+  # required checks really run on it, and auto-merge waits for them. Setup below.
+  advance-baseline:
+    needs: gate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: baseline    # holds the App key; restrict it to main
+    permissions: {}          # everything goes through the App token
+    concurrency:
+      group: advance-baseline
+      cancel-in-progress: false
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BASELINE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BASELINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # Current main, not this run's commit: the baseline may have advanced since this run started.
+      # The App token is what makes the push below trigger the checks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: main, token: "${{ steps.app.outputs.token }}" }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: metrics }
+      - run: node quality-gate.mjs update
+      - env: { GH_TOKEN: "${{ steps.app.outputs.token }}" }
+        run: |
+          branch=ci/baseline
+          # A baseline PR still open was measured on an older main: merging it could demand a value
+          # main no longer has and block every PR. Deleting its branch closes it. Do this before the
+          # diff check, so it also happens when there is nothing new to advance.
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git push origin --delete "$branch"
+          fi
+          git diff --quiet -- baseline.json && { echo "baseline unchanged"; exit 0; }
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git switch -c "$branch"
+          git commit -m "chore(quality-gate): advance baseline" -- baseline.json
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "chore(quality-gate): advance baseline" \
+            --body "Baseline advanced by run ${{ github.run_id }}."
+          gh pr merge "$branch" --squash --auto

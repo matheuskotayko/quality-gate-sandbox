@@ -1,0 +1,17 @@
+{
+  "updatedAt": "2026-12-24T16:51:22.602Z",
+  "metrics": {
+    "coverage": 75,
+    "duplication": 0,
+    "lint": 0,
+    "largeFiles": 0,
+    "complexity": 0,
+    "dependencies": 0,
+    "suppressions": 0,
+    "skippedTests": 0,
+    "security": {
+      "critical": 0,
+      "high": 0
+    }
+  }
+}
