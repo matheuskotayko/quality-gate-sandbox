@@ -11,7 +11,7 @@
   "codeIgnore": [],
   "rulerApprovers": ["matheuskotayko"],
   "protectedPaths": ["eslint.config.js", "jest.config.js"],
-  "baselineBot": "",
+  "baselineBot": "matheuskotayko-baseline-sandbox[bot]",
   "reports": {
     "coverage": "coverage/coverage-summary.json",
     "lint": "reports/eslint.json",
