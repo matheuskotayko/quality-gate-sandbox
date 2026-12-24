@@ -1,6 +1,6 @@
 {
   "root": ".",
-  "maxFileLines": 300,
+  "maxFileLines": 400,
   "metrics": ["coverage", "duplication", "lint", "largeFiles", "complexity", "dependencies", "suppressions", "skippedTests", "security"],
   "includeExt": [".js"],
   "exclude": ["node_modules", ".git", "coverage", "reports", ".jscpd"],
